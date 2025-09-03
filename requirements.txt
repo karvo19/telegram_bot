@@ -1,0 +1,7 @@
+python-telegram-bot
+requests
+python-dotenv
+moviepy
+openai-whisper
+gTTS
+yt-dlphttpx
