@@ -1,3 +1,4 @@
+import telegram
 import os
 import requests
 import json
@@ -45,9 +46,8 @@ A continuación te pasaré la transcripción del video a resumir.
 
 async def get_deepseek_response(user_prompt: str, system_prompt: str) -> str:
     '''
-    Se conecta a la API de Ollama para obtener una respuesta del modelo de forma asíncrona usando streaming.
+    Se conecta a la API de Ollama para obtener una respuesta del modelo de forma síncrona (sin streaming).
     '''
-    full_response = []
     try:
         async with httpx.AsyncClient(timeout=900.0) as client:
             payload = {
@@ -56,26 +56,27 @@ async def get_deepseek_response(user_prompt: str, system_prompt: str) -> str:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
                 ],
-                "stream": True
+                "stream": False  # Desactivamos el streaming
             }
-            async with client.stream("POST", OLLAMA_API_URL, json=payload) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if line:
-                        try:
-                            data = json.loads(line)
-                            full_response.append(data['message']['content'])
-                            if data.get('done'):
-                                break
-                        except (json.JSONDecodeError, KeyError):
-                            print(f"Error decoding streaming line from Ollama: {line}")
-                            continue
-        
-        return "".join(full_response)
+            response = await client.post(OLLAMA_API_URL, json=payload)
+            response.raise_for_status()  # Esto lanzará un error para respuestas 4xx o 5xx
 
+            # Decodificar la respuesta JSON completa
+            data = response.json()
+            
+            # Extraer el contenido de la respuesta
+            return data['message']['content']
+
+    except httpx.HTTPStatusError as e:
+        # Captura errores HTTP específicos (como 500, 404, etc.)
+        print(f"Error HTTP al contactar con Ollama: {e.response.status_code} - {e.response.text}")
+        return f"Error del servidor de resumen ({e.response.status_code}). Por favor, inténtalo de nuevo más tarde."
     except httpx.RequestError as e:
-        print(f"Error al contactar con Ollama: {e}")
-        return "Error al contactar con el servicio de resumen. Por favor, inténtalo de nuevo más tarde."
+        print(f"Error de conexión al contactar con Ollama: {e}")
+        return "Error de conexión con el servicio de resumen. Por favor, inténtalo de nuevo más tarde."
+    except (json.JSONDecodeError, KeyError) as e:
+        print(f"Error al procesar la respuesta de Ollama: {e}")
+        return "Error al procesar la respuesta del servicio de resumen."
     except asyncio.CancelledError:
         print("Ollama request cancelled by user.")
         raise
@@ -240,6 +241,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
 
 
+async def shutdown_handler(application: Application):
+    '''Envía un mensaje cuando el bot se apaga.'''
+    ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID")
+    if ADMIN_CHAT_ID:
+        try:
+            chat_id = int(ADMIN_CHAT_ID)
+            await application.bot.send_message(chat_id=chat_id, text="Bot detenido. ¡Adiós!")
+            print("Mensaje de apagado enviado al administrador.")
+        except (ValueError, TypeError):
+            print("ADMIN_CHAT_ID no es un número válido. No se enviará mensaje de apagado.")
+        except Exception as e:
+            print(f"No se pudo enviar el mensaje de apagado: {e}")
+
 def main() -> None:
     '''Inicia el bot de Telegram.'''
     if not TELEGRAM_TOKEN:
@@ -247,7 +261,9 @@ def main() -> None:
         return
 
     print("Iniciando bot...")
-    application = Application.builder().token(TELEGRAM_TOKEN).build()
+
+    # Usamos post_shutdown, que es el nombre correcto del método
+    application = Application.builder().token(TELEGRAM_TOKEN).post_shutdown(shutdown_handler).build()
 
     # Registrar handlers
     application.add_handler(CommandHandler("start", start))
